@@ -14,6 +14,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -239,5 +241,135 @@ class ReminderServiceTest {
         List<NotificationAttempt> saved = captor.getAllValues();
         assertTrue(saved.stream().anyMatch(a -> "EMAIL".equals(a.getChannel()) && a.isSuccess()));
         assertTrue(saved.stream().anyMatch(a -> "SMS".equals(a.getChannel()) && a.isSuccess()));
+    }
+
+    // ── B-RAP-03 ────────────────────────────────────────────────────────────
+
+    @ParameterizedTest(name = "deviceToken=\"{0}\"")
+    @NullSource
+    @ValueSource(strings = {"", "   "})
+    @DisplayName("B-RAP-03: processReminders — null/blank token: no FCM call, failed attempt logged")
+    void missingToken_noFcmCall_failedAttemptLogged(String token) {
+        IntakeEvent event = buildPendingEvent(
+                30L,
+                Instant.now().minus(Duration.ofMinutes(2)),
+                "Doliprane",
+                token);
+
+        when(intakes.findByStatusAndScheduledAtBefore(
+                eq(IntakeEvent.Status.PENDING), any(Instant.class)))
+                .thenReturn(List.of());
+        when(intakes.findByStatusAndScheduledAtBetween(
+                eq(IntakeEvent.Status.PENDING), any(Instant.class), any(Instant.class)))
+                .thenReturn(List.of(event));
+        when(attempts.findByIntakeEventId(30L)).thenReturn(List.of());
+
+        service.processReminders();
+
+        verifyNoInteractions(fcm);
+
+        ArgumentCaptor<NotificationAttempt> captor =
+                ArgumentCaptor.forClass(NotificationAttempt.class);
+        verify(attempts, times(1)).save(captor.capture());
+        NotificationAttempt logged = captor.getValue();
+        assertEquals("FCM", logged.getChannel());
+        assertFalse(logged.isSuccess());
+        assertEquals("fail", logged.getDetails());
+        assertSame(event, logged.getIntakeEvent());
+    }
+
+    // ── B-RAP-06 ────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("B-RAP-06: processReminders — unreachable contact (null/blank email and phone): no gateway call, no attempt saved")
+    void unreachableContact_noGatewayCall_noAttemptSaved() {
+        IntakeEvent event = buildPendingEvent(
+                60L,
+                Instant.now().minus(Duration.ofMinutes(WINDOW_MINUTES + 1)),
+                "Amoxicilline",
+                "tok-60");
+        PatientProfile patient = event.getPrescription().getPatient();
+
+        Contact nullContact = Contact.builder()
+                .id(1L).patient(patient).name("Null Contact")
+                .email(null).phone(null).build();
+        Contact blankContact = Contact.builder()
+                .id(2L).patient(patient).name("Blank Contact")
+                .email("   ").phone("").build();
+
+        when(intakes.findByStatusAndScheduledAtBefore(
+                eq(IntakeEvent.Status.PENDING), any(Instant.class)))
+                .thenReturn(List.of(event));
+        when(intakes.findByStatusAndScheduledAtBetween(
+                eq(IntakeEvent.Status.PENDING), any(Instant.class), any(Instant.class)))
+                .thenReturn(List.of());
+        when(attempts.findByIntakeEventId(60L)).thenReturn(buildFcmAttempts(4));
+        when(contacts.findByPatientId(1L)).thenReturn(List.of(nullContact, blankContact));
+
+        service.processReminders();
+
+        assertEquals(IntakeEvent.Status.MISSED, event.getStatus());
+        verifyNoInteractions(fcm, email, sms);
+        verify(attempts, never()).save(any(NotificationAttempt.class));
+    }
+
+    // ── B-RAP-07 ────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("B-RAP-07: processReminders — FCM/email/SMS return false: no exception, success=false logged")
+    void gatewayFailure_returnsFalse_noExceptionAndFailureLogged() {
+        // Pending event whose FCM call returns false
+        IntakeEvent pendingEvent = buildPendingEvent(
+                71L,
+                Instant.now().minus(Duration.ofMinutes(2)),
+                "Doliprane",
+                "tok-fail");
+
+        // Overdue event with 4 prior FCM attempts whose Email and SMS calls return false
+        IntakeEvent overdueEvent = buildPendingEvent(
+                72L,
+                Instant.now().minus(Duration.ofMinutes(WINDOW_MINUTES + 1)),
+                "Metformine",
+                "tok-overdue");
+        Contact contact = Contact.builder()
+                .id(10L)
+                .patient(overdueEvent.getPrescription().getPatient())
+                .name("Aidant")
+                .email("aidant@example.com")
+                .phone("+33600000000")
+                .build();
+
+        when(intakes.findByStatusAndScheduledAtBefore(
+                eq(IntakeEvent.Status.PENDING), any(Instant.class)))
+                .thenReturn(List.of(overdueEvent));
+        when(intakes.findByStatusAndScheduledAtBetween(
+                eq(IntakeEvent.Status.PENDING), any(Instant.class), any(Instant.class)))
+                .thenReturn(List.of(pendingEvent));
+
+        when(attempts.findByIntakeEventId(71L)).thenReturn(List.of());
+        when(attempts.findByIntakeEventId(72L)).thenReturn(buildFcmAttempts(4));
+        when(contacts.findByPatientId(1L)).thenReturn(List.of(contact));
+
+        when(fcm.sendToToken(anyString(), anyString(), anyString(), anyString())).thenReturn(false);
+        when(email.send(anyString(), anyString(), anyString())).thenReturn(false);
+        when(sms.send(anyString(), anyString())).thenReturn(false);
+
+        assertDoesNotThrow(() -> service.processReminders());
+
+        assertEquals(IntakeEvent.Status.MISSED, overdueEvent.getStatus());
+
+        ArgumentCaptor<NotificationAttempt> captor =
+                ArgumentCaptor.forClass(NotificationAttempt.class);
+        verify(attempts, times(3)).save(captor.capture());
+
+        List<NotificationAttempt> saved = captor.getAllValues();
+        assertAll("failed attempts logged for all 3 channels",
+                () -> assertTrue(saved.stream().anyMatch(
+                        a -> "FCM".equals(a.getChannel()) && !a.isSuccess() && "fail".equals(a.getDetails()))),
+                () -> assertTrue(saved.stream().anyMatch(
+                        a -> "EMAIL".equals(a.getChannel()) && !a.isSuccess() && "fail".equals(a.getDetails()))),
+                () -> assertTrue(saved.stream().anyMatch(
+                        a -> "SMS".equals(a.getChannel()) && !a.isSuccess() && "fail".equals(a.getDetails())))
+        );
     }
 }
