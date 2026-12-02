@@ -2,6 +2,7 @@ package com.pillpall.med_application.auth;
 
 import com.pillpall.med_application.security.JwtService;
 import com.pillpall.med_application.users.*;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
@@ -34,14 +35,21 @@ public class AuthController {
 
     @PostMapping("/register")
     @Transactional
-    public ResponseEntity<?> register(@RequestBody RegisterReq req) {
+    public ResponseEntity<?> register(@Valid @RequestBody RegisterReq req) {
         if (users.findByEmail(req.getEmail()).isPresent()) {
             return ResponseEntity.badRequest().body(Map.of("error", "Email already exists"));
         }
         var role = roles.findByName(req.getRole()).orElseThrow(() -> new IllegalArgumentException("Role not found"));
 
-        if ("ROLE_DOCTOR".equals(role.getName()) && req.getSpecialtyId() == null) {
-            return ResponseEntity.badRequest().body(Map.of("error", "SpecialtyId is required for doctors"));
+        Specialty specialty = null;
+        if ("ROLE_DOCTOR".equals(role.getName())) {
+            if (req.getSpecialtyId() == null) {
+                return ResponseEntity.badRequest().body(Map.of("error", "SpecialtyId is required for doctors"));
+            }
+            specialty = specialtyRepository.findById(req.getSpecialtyId()).orElse(null);
+            if (specialty == null) {
+                return ResponseEntity.badRequest().body(Map.of("error", "Specialty not found"));
+            }
         }
 
         var user = User.builder()
@@ -69,8 +77,6 @@ public class AuthController {
         }
         //Sinon si l'utilisateur est un médecin il choisit sa spécialité
         else if ("ROLE_DOCTOR".equals(role.getName())) {
-            var specialty = specialtyRepository.findById(req.getSpecialtyId())
-                    .orElseThrow(() -> new IllegalArgumentException("Specialty not found"));
             doctors.save(DoctorProfile.builder()
                     .user(user)
                     .specialty(specialty)
@@ -83,7 +89,7 @@ public class AuthController {
     //Endpoint pour la connexion
 
     @PostMapping("/login")
-    public ResponseEntity<?> login(@RequestBody LoginReq req) {
+    public ResponseEntity<?> login(@Valid @RequestBody LoginReq req) {
         var user = users.findByEmail(req.getEmail()).orElse(null);
         System.out.println("User found: " + (user != null));
         System.out.println("Password matches: " + (user != null && encoder.matches(req.getPassword(), user.getPassword())));
