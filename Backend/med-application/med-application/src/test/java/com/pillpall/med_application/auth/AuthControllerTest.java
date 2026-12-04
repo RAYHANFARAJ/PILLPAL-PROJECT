@@ -9,8 +9,12 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.validation.beanvalidation.LocalValidatorFactoryBean;
 
 import java.util.List;
 import java.util.Map;
@@ -20,6 +24,8 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @ExtendWith(MockitoExtension.class)
 class AuthControllerTest {
@@ -226,5 +232,75 @@ class AuthControllerTest {
         assertEquals("Invalid credentials", body(resp).get("error"),
                 "Error message must be identical to unknown-user case (no info leak)");
         verify(jwt, never()).generate(anyString(), anyMap());
+    }
+
+    // ── B-AUTH-04 ────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("B-AUTH-04: register doctor with nonexistent specialtyId 404 — fails, no partial user saved")
+    void registerDoctor_nonexistentSpecialty_failsNoOrphanUser() {
+        Role doctorRole = role("ROLE_DOCTOR");
+        AuthController.RegisterReq req = registerReq("doc404@test.com", "ROLE_DOCTOR");
+        req.setSpecialtyId(404L);
+
+        when(users.findByEmail("doc404@test.com")).thenReturn(Optional.empty());
+        when(roles.findByName("ROLE_DOCTOR")).thenReturn(Optional.of(doctorRole));
+        lenient().when(encoder.encode("Str0ng!Pass")).thenReturn("hash-test");
+        when(specialtyRepository.findById(404L)).thenReturn(Optional.empty());
+
+        try {
+            ResponseEntity<?> resp = controller.register(req);
+            assertTrue(resp.getStatusCode().is4xxClientError(),
+                    "Nonexistent specialtyId should fail with 4xx, got " + resp.getStatusCode().value());
+        } catch (IllegalArgumentException expected) {
+            // Throwing an error counts as failing, but must not persist an orphan user beforehand
+        }
+
+        verify(users, never()).save(any(User.class));
+        verify(doctors, never()).save(any(DoctorProfile.class));
+    }
+
+    // ── B-AUTH-07 ────────────────────────────────────────────────────────────
+
+    private MockMvc standaloneMockMvc() {
+        LocalValidatorFactoryBean validator = new LocalValidatorFactoryBean();
+        validator.afterPropertiesSet();
+        return MockMvcBuilders.standaloneSetup(controller)
+                .setValidator(validator)
+                .build();
+    }
+
+    @Test
+    @DisplayName("B-AUTH-07a: register with bad email / empty fields via MockMvc — expected 400 Bad Request")
+    void register_invalidFields_returns400() throws Exception {
+        String invalidRegisterJson = """
+                {
+                  "email": "not-an-email",
+                  "password": "",
+                  "fullName": "",
+                  "role": ""
+                }
+                """;
+
+        standaloneMockMvc().perform(post("/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(invalidRegisterJson))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    @DisplayName("B-AUTH-07b: login with bad email / empty password via MockMvc — expected 400 Bad Request")
+    void login_invalidFields_returns400() throws Exception {
+        String invalidLoginJson = """
+                {
+                  "email": "not-an-email",
+                  "password": ""
+                }
+                """;
+
+        standaloneMockMvc().perform(post("/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(invalidLoginJson))
+                .andExpect(status().isBadRequest());
     }
 }
