@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { View, Text, FlatList, TouchableOpacity, Alert, StyleSheet, ActivityIndicator } from 'react-native';
 import Header from '../../components/Header';
 import { getMedications, getIntakes, confirmIntake } from '../../api/patient';
@@ -9,10 +9,12 @@ const IntakesScreen = ({ navigation, route }) => {
   const [prescriptions, setPrescriptions] = useState([]);
   const [intakeHistory, setIntakeHistory] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
   const [confirmedIntake, setConfirmedIntake] = useState(route.params?.confirmedIntake || null);
 
-  useEffect(() => {
+  const loadData = useCallback(() => {
     setLoading(true);
+    setError(null);
     Promise.all([
       getMedications().then((res) => {
         console.log('Réponse prescriptions:', JSON.stringify(res.data, null, 2));
@@ -25,10 +27,15 @@ const IntakesScreen = ({ navigation, route }) => {
     ])
       .catch((err) => {
         console.error('Erreur fetch:', err.response?.data || err.message);
+        setError('Impossible de charger les données');
         Alert.alert('Erreur', 'Impossible de charger les données');
       })
       .finally(() => setLoading(false));
-  }, [route.params]);
+  }, []);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData, route.params]);
 
   const generateDays = (startDate, endDate) => {
     const start = moment(startDate);
@@ -98,7 +105,14 @@ const IntakesScreen = ({ navigation, route }) => {
     <View style={styles.container}>
       <Header title="PillPall" onLogout={() => { logout(); navigation.replace('Login'); }} />
       <View style={styles.content}>
-        {prescriptions.length === 0 ? (
+        {error ? (
+          <View style={styles.errorContainer}>
+            <Text style={styles.errorText}>{error}</Text>
+            <TouchableOpacity style={styles.retryButton} onPress={loadData}>
+              <Text style={styles.retryButtonText}>Réessayer</Text>
+            </TouchableOpacity>
+          </View>
+        ) : prescriptions.length === 0 ? (
           <Text style={styles.emptyText}>Aucune prescription trouvée</Text>
         ) : (
           <FlatList
@@ -219,6 +233,28 @@ const styles = StyleSheet.create({
     color: '#6B7280', 
     textAlign: 'center', 
     marginVertical: 12 
+  },
+  errorContainer: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginVertical: 24,
+  },
+  errorText: {
+    color: '#DC2626',
+    fontSize: 16,
+    textAlign: 'center',
+    marginBottom: 12,
+  },
+  retryButton: {
+    backgroundColor: '#1E40AF',
+    paddingVertical: 10,
+    paddingHorizontal: 20,
+    borderRadius: 6,
+  },
+  retryButtonText: {
+    color: '#FFFFFF',
+    fontWeight: 'bold',
+    fontSize: 14,
   },
 });
 
